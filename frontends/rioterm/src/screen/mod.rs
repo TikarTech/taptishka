@@ -60,6 +60,16 @@ use touch::TouchPurpose;
 /// Maximum number of lines for the blocking search while still typing the search regex.
 const MAX_SEARCH_WHILE_TYPING: Option<usize> = Some(1000);
 
+/// The Latin letter printed on a physical key.
+fn latin_key(key: rio_window::keyboard::PhysicalKey) -> Option<Key> {
+    let rio_window::keyboard::PhysicalKey::Code(code) = key else {
+        return None;
+    };
+    let name = format!("{code:?}");
+    let letter = name.strip_prefix("Key").filter(|rest| rest.len() == 1)?;
+    Some(Key::Character(letter.to_ascii_lowercase().into()))
+}
+
 /// Maximum number of search terms stored in the history.
 const MAX_SEARCH_HISTORY_SIZE: usize = 255;
 
@@ -1192,6 +1202,14 @@ impl Screen<'_> {
             } else {
                 key.logical_key.clone()
             };
+            // Ctrl shortcuts keep their place on non-Latin layouts (Ctrl+С
+            // on a Russian one is Ctrl+C).
+            let logical_key = match &logical_key {
+                Key::Character(ch) if mods.control_key() && !ch.is_ascii() => {
+                    latin_key(key.physical_key).unwrap_or(logical_key)
+                }
+                _ => logical_key,
+            };
 
             let key_match = match (&trigger, logical_key) {
                 (BindingKey::Scancode(_), _) => BindingKey::Scancode(key.physical_key),
@@ -1202,6 +1220,10 @@ impl Screen<'_> {
             };
 
             if binding.is_triggered_by(binding_mode.to_owned(), mods, &key_match) {
+                // Nothing to copy: leave the key alone, so Ctrl+C interrupts.
+                if action == Act::CopyOrInterrupt && !self.has_selected_text() {
+                    continue;
+                }
                 *ignore_chars.get_or_insert(true) &= action != Act::ReceiveChar;
 
                 match &action {
@@ -1219,6 +1241,13 @@ impl Screen<'_> {
                     Act::PasteSelection => {
                         let content = clipboard.get(ClipboardType::Selection);
                         self.paste_from_clipboard(content);
+                    }
+                    Act::CopyOrInterrupt => {
+                        self.copy_selection(ClipboardType::Clipboard, clipboard);
+                        self.clear_selection();
+                    }
+                    Act::TabCreateProgram(program) => {
+                        self.create_tab_running(program, clipboard);
                     }
                     Act::Copy => {
                         self.copy_selection(ClipboardType::Clipboard, clipboard);
@@ -1798,6 +1827,23 @@ impl Screen<'_> {
             // Divider displacement is layout, not cursor travel.
             self.renderer.trail_cursor.snap();
         }
+    }
+
+    fn create_tab_running(&mut self, program: &str, clipboard: &mut Clipboard) {
+        let shell = rio_backend::config::Shell {
+            program: Some(program.to_string()),
+            args: Vec::new(),
+        };
+        let usual = std::mem::replace(&mut self.context_manager.config.shell, shell);
+        self.create_tab(clipboard);
+        self.context_manager.config.shell = usual;
+    }
+
+    fn has_selected_text(&mut self) -> bool {
+        let terminal = self.context_manager.current_mut().terminal.lock();
+        terminal
+            .selection_to_string()
+            .is_some_and(|text| !text.is_empty())
     }
 
     pub fn create_tab(&mut self, clipboard: &mut Clipboard) {

@@ -4,6 +4,12 @@ Taptishka is a Windows-focused branded build of [Rio Terminal](https://github.co
 
 On top of Rio, Taptishka has its own branding, icon and installer look, and a short fade-in for typed characters. Everything else follows the original Rio 0.6.1 source.
 
+## Shortcuts
+
+- Ctrl+C copies the selection; without a selection it interrupts as usual.
+- Ctrl+V pastes. Programs no longer receive Ctrl+V themselves.
+- Ctrl+Alt+P opens a PowerShell tab, Ctrl+Alt+C a cmd tab.
+
 ## Typing animation
 
 A character you type fades in over 90 ms when the shell echoes it. Input is not delayed. Program output, scrollback, pasted text and full-screen (alternate screen) programs are not animated. To turn it off:

@@ -424,6 +424,12 @@ pub enum Action {
     /// Create a new Rio tab.
     TabCreateNew,
 
+    /// Copy the selection; with none, the key goes to the program as usual.
+    CopyOrInterrupt,
+
+    /// Open a tab running this program instead of the configured shell.
+    TabCreateProgram(String),
+
     /// Move current tab to previous slot.
     MoveCurrentTabToPrev,
 
@@ -1276,6 +1282,10 @@ pub fn platform_key_bindings(
         "c", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::Copy;
         "c", ModifiersState::CONTROL | ModifiersState::SHIFT, +BindingMode::VI; Action::ClearSelection;
         Key::Named(Insert), ModifiersState::SHIFT, ~BindingMode::VI; Action::PasteSelection;
+        "c", ModifiersState::CONTROL, ~BindingMode::VI, ~BindingMode::SEARCH; Action::CopyOrInterrupt;
+        "v", ModifiersState::CONTROL, ~BindingMode::VI; Action::Paste;
+        "p", ModifiersState::CONTROL | ModifiersState::ALT; Action::TabCreateProgram("powershell.exe".into());
+        "c", ModifiersState::CONTROL | ModifiersState::ALT; Action::TabCreateProgram("cmd.exe".into());
         "0", ModifiersState::CONTROL; Action::ResetFontSize;
         "=", ModifiersState::CONTROL; Action::IncreaseFontSize;
         "+", ModifiersState::CONTROL; Action::IncreaseFontSize;
