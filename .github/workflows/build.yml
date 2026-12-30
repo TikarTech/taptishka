@@ -1,0 +1,120 @@
+name: Build Taptishka (Windows x64)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: taptishka-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET: x86_64-pc-windows-msvc
+  INNO_VERSION: "6.7.3"
+  INNO_SHA256: "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
+
+jobs:
+  build:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The version comes from rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw "rustup failed" }
+          rustup target add $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "rustup target add failed" }
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Download Windows ConPTY runtime
+        run: ./misc/windows/conhost/fetch.ps1
+
+      - name: Build Taptishka
+        run: cargo build --release -p rioterm --bin taptishka --target $env:TARGET
+
+      - name: Stage installer files
+        run: |
+          New-Item -ItemType Directory -Force -Path stage/x64 | Out-Null
+          Copy-Item "target/$env:TARGET/release/taptishka.exe" stage/
+          Copy-Item misc/windows/conhost/amd64/conpty.dll stage/
+          Copy-Item misc/windows/conhost/amd64/x64/OpenConsole.exe stage/x64/
+          Copy-Item LICENSE stage/LICENSE.txt
+          Copy-Item misc/windows/conhost/LICENSE stage/LICENSE-ConPTY.txt
+
+      - name: Install Inno Setup 6
+        run: |
+          $tag = "is-" + $env:INNO_VERSION.Replace('.', '_')
+          $url = "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$env:INNO_VERSION.exe"
+          $setup = Join-Path $env:RUNNER_TEMP "innosetup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $setup -MaximumRetryCount 3 -RetryIntervalSec 5
+          $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup SHA-256 mismatch: $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "InnoSetup6"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`""
+          if ($p.ExitCode -ne 0) { throw "Inno Setup installation failed: $($p.ExitCode)" }
+          "ISCC=$dir\ISCC.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build installer
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Version not found in Cargo.toml"
+          }
+          & $env:ISCC "/DAppVersion=$($Matches[1])" "/DStageDir=$PWD\stage" "/DOutputDir=$PWD\dist" misc/windows/installer/taptishka.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+
+      - name: Test install and uninstall
+        timeout-minutes: 5
+        run: |
+          function Run($file, [string[]]$arguments) {
+            $p = Start-Process $file -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$file exited with $($p.ExitCode)" }
+          }
+          function UserPathEntries {
+            ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') | Where-Object { $_ }
+          }
+          $app = Join-Path $env:ProgramFiles "Taptishka"
+          $links = @(
+            (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) "Taptishka.lnk"),
+            (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) "Taptishka.lnk")
+          )
+
+          Run "dist/Taptishka-Setup.exe" "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          foreach ($f in "taptishka.exe", "conpty.dll", "x64\OpenConsole.exe") {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "Missing after install: $f" }
+          }
+          foreach ($l in $links) { if (-not (Test-Path $l)) { throw "Missing shortcut: $l" } }
+          if ((UserPathEntries) -notcontains $app) { throw "PATH entry was not added" }
+          Run (Join-Path $app "taptishka.exe") "--version"
+
+          Run (Join-Path $app "unins000.exe") "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          # The uninstaller finishes in a copy of itself.
+          for ($i = 0; $i -lt 60 -and (Test-Path $app); $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { throw "Install folder remains after uninstall" }
+          foreach ($l in $links) { if (Test-Path $l) { throw "Shortcut remains: $l" } }
+          if ((UserPathEntries) -contains $app) { throw "PATH entry remains after uninstall" }
+
+      - name: Collect build output
+        run: Copy-Item dist/Taptishka-Setup.exe stage/
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: Taptishka-windows-x64
+          path: stage/
+          if-no-files-found: error
+          retention-days: 30
